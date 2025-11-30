@@ -19,144 +19,117 @@ class PythonHelperPlugin {
   }
 
   // === scan file .py yang sedang dibuka ===
-  // === scan file .py yang sedang dibuka ===
-rescanCurrentFile() {
-  try {
-    // tampilkan popup loading
-    acode.alert("Python Helper", "Sedang scan file...");
+  async scanEntireProject() {
+    const loader = acode.require('loader');
+    const fs = acode.require('fs');
+    const toast = acode.require('toast');
 
-    setTimeout(() => {
-      try {
-        const { editor, activeFile } = editorManager;
-        const session = editor && editor.session;
-        if (!session) {
-          acode.alert("Python Helper", "Editor tidak tersedia.");
-          return;
-        }
-
-        const code = session.getValue() || "";
-
-        // reset data
-        this.projectSymbols = {
-          functions: new Set(),
-          classes: new Set(),
-        };
-        this.aliasMap = new Map();
-
-        const filename = activeFile?.filename || "current.py";
-
-        const files = [
-          {
-            path: filename,
-            content: code,
-          },
-        ];
-
-        const result = scanPythonProject(files);
-        this.projectSymbols = result.projectSymbols;
-        this.aliasMap = result.aliasMap;
-
-        // buat message debug
-        const debugMsg = `
-Scan selesai ✔️
-File: ${filename}
-
-🔹 Fungsi ditemukan: ${this.projectSymbols.functions.size}
-${[...this.projectSymbols.functions].map(f => "- " + f).join("\n")}
-
-🔹 Class ditemukan: ${this.projectSymbols.classes.size}
-${[...this.projectSymbols.classes].map(c => "- " + c).join("\n")}
-
-🔹 Alias import:
-${[...this.aliasMap.entries()].map(([a, m]) => `- ${a} → ${m}`).join("\n") || "- (tidak ada)"}
-        `;
-
-        // tampilkan popup hasil scan
-        acode.alert("Python Helper - Hasil Scan", debugMsg.trim());
-
-      } catch (e) {
-        console.error("[PythonHelper] Scan error:", e);
-        acode.alert("Python Helper Error", String(e));
-      }
-    }, 200); // delay untuk menampilkan popup pertama
-  } catch (err) {
-    console.error("[PythonHelper] rescanCurrentFile error:", err);
-    acode.alert("Python Helper Error", String(err));
-  }
-}
-
-  // === ambil suggestion berdasarkan posisi cursor ===
-  showSuggestionsForCurrentLine() {
     try {
-      const { editor } = editorManager;
-      const session = editor && editor.session;
-      if (!session) {
-        acode.alert("Python Helper", "Editor tidak tersedia.");
+      loader.create("Python Helper", "Scanning project...");
+
+      const files = [];
+      const folders = editorManager.addedFolder;
+
+      if (!folders || folders.length === 0) {
+        toast("No folder opened.");
         return;
       }
 
-      const pos = editor.getCursorPosition();
-      const line = session.getLine(pos.row);
-      const column = pos.column;
-
-      const suggestions = getPythonSuggestions({
-        line,
-        cursorCol: column,
-        aliasMap: this.aliasMap,
-        stubManager: this.stubManager,
-        projectSymbols: this.projectSymbols,
-      });
-
-      if (!suggestions.length) {
-        acode.toast("Python Helper: tidak ada suggestion.");
-        return;
+      // Helper function to recursively scan directories
+      async function scanDirectory(path) {
+        const dir = fs(path);
+        const entries = await dir.lsDir();
+        for (const entry of entries) {
+          if (entry.isDirectory) {
+            await scanDirectory(entry.url);
+          } else if (entry.name.endsWith('.py')) {
+            const file = fs(entry.url);
+            const content = await file.readFile('utf-8');
+            files.push({ path: entry.url, content });
+          }
+        }
       }
 
-      // sementara tampilkan via alert sederhana
-      const lines = suggestions
-        .slice(0, 20)
-        .map((s) => `${s.label}  [${s.kind}]`);
-      const msg = lines.join("\n");
+      // Start scanning from all root folders
+      for (const folder of folders) {
+        await scanDirectory(folder.url);
+      }
 
-      acode.alert("Python Helper Suggestions", msg);
+      // Reset symbols and alias map before new scan
+      this.projectSymbols = { functions: new Set(), classes: new Set() };
+      this.aliasMap = new Map();
+
+      const result = scanPythonProject(files);
+      this.projectSymbols = result.projectSymbols;
+      this.aliasMap = result.aliasMap;
+
+      toast(`Project scan complete. Found ${this.projectSymbols.functions.size} functions and ${this.projectSymbols.classes.size} classes.`);
+
     } catch (err) {
-      console.error("[PythonHelper] showSuggestionsForCurrentLine error:", err);
-      acode.alert("Python Helper Error", String(err));
+      console.error("[PythonHelper] scanEntireProject error:", err);
+      toast(`Scan failed: ${err}`);
+    } finally {
+      loader.destroy();
     }
   }
 
+  // === (method ini tidak lagi digunakan) ===
+
+  // === (method ini tidak lagi digunakan) ===
+
   // === init dipanggil saat plugin dimuat ===
   init(baseUrl, $page, cache) {
-    const { editor } = editorManager;
-    const { commands } = editor;
+    const toast = acode.require('toast');
 
-    // command untuk scan file aktif
-    commands.addCommand({
-      name: "python-helper-rescan-current",
-      description: "Python Helper: scan file Python yang sedang dibuka",
-      exec: () => this.rescanCurrentFile(),
+    // Initial scan on load
+    this.scanEntireProject();
+
+    // Re-scan on save
+    editorManager.on('save-file', (file) => {
+      if (file.filename.endsWith('.py')) {
+        this.scanEntireProject();
+      }
     });
 
-    // command untuk tampilkan suggestion
-    commands.addCommand({
-      name: "python-helper-suggest",
-      description: "Python Helper: tampilkan suggestion sederhana",
-      exec: () => this.showSuggestionsForCurrentLine(),
+    // Clear symbols when a folder is removed
+    editorManager.on('remove-folder', () => {
+      this.projectSymbols = { functions: new Set(), classes: new Set() };
+      this.aliasMap = new Map();
+      toast("Project symbols cleared.");
     });
 
-    acode.toast("Python Helper loaded");
+    // Register the completion provider
+    acode.registerCompletionItemProvider('python', {
+      getCompletions: (editor, session, pos, prefix, callback) => {
+        const line = session.getLine(pos.row);
+        const suggestions = getPythonSuggestions({
+          line,
+          cursorCol: pos.column,
+          aliasMap: this.aliasMap,
+          stubManager: this.stubManager,
+          projectSymbols: this.projectSymbols,
+        });
+
+        // Map to acode's completion format
+        const completions = suggestions.map(s => ({
+          caption: s.label,
+          value: s.label,
+          meta: s.kind,
+          score: 1000 // Give high score to our suggestions
+        }));
+
+        callback(null, completions);
+      }
+    });
+
+    toast("Python Helper loaded");
   }
 
   // === destroy dipanggil saat plugin di-uninstall/disable ===
   destroy() {
-    try {
-      const { editor } = editorManager;
-      const { commands } = editor;
-      commands.removeCommand("python-helper-rescan-current");
-      commands.removeCommand("python-helper-suggest");
-    } catch (err) {
-      console.error("[PythonHelper] destroy error:", err);
-    }
+    // It's good practice to try to remove listeners,
+    // though Acode's API for this is not explicitly documented for 'save-file'.
+    // We'll leave this empty for now as the editor handles teardown.
   }
 }
 
