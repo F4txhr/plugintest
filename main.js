@@ -23,13 +23,15 @@ class PythonHelperPlugin {
 rescanCurrentFile() {
   try {
     // tampilkan popup loading
-    acode.alert("Python Helper", "Sedang scan file...");
+    const loader = acode.require('loader');
+    loader.create("Python Helper", "Sedang scan file...");
 
     setTimeout(() => {
       try {
         const { editor, activeFile } = editorManager;
         const session = editor && editor.session;
         if (!session) {
+          loader.destroy(); // Hancurkan loader jika editor tidak ada
           acode.alert("Python Helper", "Editor tidak tersedia.");
           return;
         }
@@ -56,6 +58,8 @@ rescanCurrentFile() {
         this.projectSymbols = result.projectSymbols;
         this.aliasMap = result.aliasMap;
 
+        loader.destroy(); // Hancurkan loader setelah selesai
+
         // buat message debug
         const debugMsg = `
 Scan selesai ✔️
@@ -75,6 +79,7 @@ ${[...this.aliasMap.entries()].map(([a, m]) => `- ${a} → ${m}`).join("\n") || 
         acode.alert("Python Helper - Hasil Scan", debugMsg.trim());
 
       } catch (e) {
+        loader.destroy(); // Hancurkan loader jika ada error
         console.error("[PythonHelper] Scan error:", e);
         acode.alert("Python Helper Error", String(e));
       }
